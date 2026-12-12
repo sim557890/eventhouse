@@ -1,0 +1,57 @@
+name: eventhouse daily
+
+on:
+  schedule:
+    - cron: "0 0 * * *"     # 매일 UTC 0시 = 한국시간 오전 9시 (몇십 분 늦어질 수 있음)
+  workflow_dispatch:         # Actions 탭에서 수동 실행 버튼
+
+permissions:
+  contents: write            # data/ 폴더 결과를 저장소에 커밋하기 위해 필요
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install packages
+        run: |
+          pip install playwright pandas openpyxl beautifulsoup4 gspread
+          python -m playwright install --with-deps chromium
+
+      - name: Write Google key (optional)
+        env:
+          GOOGLE_KEY_JSON: ${{ secrets.GOOGLE_KEY_JSON }}
+        run: |
+          if [ -n "$GOOGLE_KEY_JSON" ]; then
+            printf '%s' "$GOOGLE_KEY_JSON" > google_key.json
+          fi
+
+      - name: Run scraper
+        env:
+          EH_ID: ${{ secrets.EH_ID }}
+          EH_PW: ${{ secrets.EH_PW }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+        run: python eventhouse_scraper.py
+
+      - name: Commit data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          git diff --cached --quiet || (git commit -m "update events $(date -u +%F)" && git push)
+
+      # 공개 저장소에서는 업로드한 파일을 누구나 받을 수 있으므로 debug/ 는 올리지 않음
+      - name: Keep excel for 7 days
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: output
+          path: output/
+          retention-days: 7
+          if-no-files-found: ignore
