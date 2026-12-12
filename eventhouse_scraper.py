@@ -56,6 +56,7 @@ OUT_DIR = Path("output")
 DATA_DIR = Path("data")
 EVENTS_CSV = DATA_DIR / "events.csv"          # 누적 전체
 OPEN_CSV = DATA_DIR / "open_events.csv"       # 마감 안 지난 이벤트만 (마감 임박순)
+NEW_CSV = DATA_DIR / "new_events.csv"         # 이번 실행에서 새로 발견된 이벤트만 (없으면 제목줄만)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
@@ -311,6 +312,20 @@ def load_seen_from_csv():
 def save_data_files(df=None):
     """누적(events.csv) + 진행중(open_events.csv) 갱신. 새 이벤트가 없어도 마감 지난 건 매일 빼준다."""
     DATA_DIR.mkdir(exist_ok=True)
+    today_str = date.today().isoformat()
+    if df is not None:
+        df.to_csv(NEW_CSV, index=False, encoding="utf-8")
+    else:
+        # 새 이벤트가 없어도, 오늘 이미 한 번 받아둔 신규 목록은 지우지 않는다 (하루 두 번 실행 대비)
+        keep = False
+        if NEW_CSV.exists():
+            try:
+                prev = pd.read_csv(NEW_CSV, dtype=str)
+                keep = (prev["수집일"] == today_str).any()
+            except Exception:
+                keep = False
+        if not keep:
+            pd.DataFrame(columns=COLUMNS).to_csv(NEW_CSV, index=False, encoding="utf-8")
     if df is not None:
         df.to_csv(EVENTS_CSV, mode="a", index=False, header=not EVENTS_CSV.exists(), encoding="utf-8")
     if not EVENTS_CSV.exists():
