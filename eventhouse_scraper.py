@@ -267,7 +267,11 @@ def auto_login(ctx):
         pw = page.locator("input[type=password]:visible").first
         uid = page.locator(
             "input[type=text]:visible, input[type=email]:visible, input:not([type]):visible").first
+        # 사이트가 자동완성 방지용으로 입력칸을 readonly로 두고 클릭(포커스)해야 풀어줌 → 직접 풀고 입력
+        page.evaluate("document.querySelectorAll('input[readonly]').forEach(i => i.removeAttribute('readonly'))")
+        uid.click()
         uid.fill(EH_ID)
+        pw.click()
         pw.fill(EH_PW)
         pw.press("Enter")
         try:
