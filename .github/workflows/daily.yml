@@ -2,7 +2,7 @@ name: eventhouse daily
 
 on:
   schedule:
-    - cron: "7 0 * * *"     # 매일 UTC 0시 = 한국시간 오전 9시 (몇십 분 늦어질 수 있음)
+    - cron: "0 0 * * *"     # 매일 UTC 0시 = 한국시간 오전 9시 (몇십 분 늦어질 수 있음)
   workflow_dispatch:         # Actions 탭에서 수동 실행 버튼
 
 permissions:
@@ -11,7 +11,7 @@ permissions:
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
