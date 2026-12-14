@@ -37,7 +37,8 @@ from playwright.sync_api import sync_playwright
 
 BASE = "https://www.eventhouse.kr/sites/"
 PAGE_URL = BASE + "index.php?p=1&page={n}"   # 전체플랫폼 목록, 최신 등록순, 페이지당 40개
-DEFAULT_PAGES = 3
+DEFAULT_PAGES = 3                            # 첫 실행 때 가져올 페이지 수 (1페이지 = 40개)
+SAFETY_MAX_PAGES = 30                        # 평소 실행: 이미 받은 이벤트를 만날 때까지 최대 30페이지(1,200개)까지 자동으로 넘김
 
 DB_PATH = Path("eventhouse_seen.db")
 DEBUG_DIR = Path("debug")
@@ -383,7 +384,9 @@ def main():
                                   storage_state=str(AUTH_PATH) if has_auth() else None)
         page = ctx.new_page()
 
-        for n in range(1, args.pages + 1):
+        # 첫 실행은 --pages 만큼만, 그 뒤로는 '이미 받은 이벤트'가 나올 때까지 자동으로 넘김
+        max_pages = args.pages if first_run else max(args.pages, SAFETY_MAX_PAGES)
+        for n in range(1, max_pages + 1):
             url = PAGE_URL.format(n=n)
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_selector(".list_row", timeout=20000)
