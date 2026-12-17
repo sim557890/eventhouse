@@ -463,7 +463,19 @@ def main():
 
         cache = {}
         collected = []          # 링크 확인까지 끝나 저장해도 되는 이벤트
+        blocked = []            # 로그인 뒤에도 링크가 로그인 화면으로 넘어간 이벤트 (일시 보류)
         stopped_at = None       # 로그인 문제로 링크 확인을 중단한 순번 (부분 저장용)
+        resolved_since_login = 0  # 마지막 자동 로그인 이후 링크 확인에 성공한 이벤트 수
+
+        def add_collected(ev, entry, forms):
+            form, insta, yt = classify(forms + [entry])
+            # 응모 페이지 자체가 일반 웹사이트면 폼 칸에도 들어가므로, 폼 링크가 따로 있으면 그것만
+            if forms:
+                form = classify(forms)[0]
+            ev.update({"참여 폼 URL": form, "Instagram URL": insta, "YouTube URL": yt,
+                       "응모 페이지 URL": entry, "수집일": today})
+            collected.append(ev)
+
         for i, e in enumerate(new_events, 1):
             if args.no_resolve:
                 entry, forms = e["_entry"], e["_forms"]
@@ -484,6 +496,7 @@ def main():
                     # 로그인이 필요하다고 나오면 자동 로그인 후 잠시 쉬었다가 한 번만 더 시도
                     if EH_ID and EH_PW:
                         print("  로그인이 필요해 자동 로그인 시도...")
+                        resolved_since_login = 0
                         try:
                             auto_login(ctx)
                             time.sleep(3)
@@ -496,18 +509,36 @@ def main():
                     else:
                         print("  로그인이 필요하지만 EH_ID/EH_PW 가 없습니다.")
                 if not resolved:
-                    # 두 번 다 막히면 여기서 중단하고, 지금까지 모은 이벤트는 그대로 저장한다
-                    stopped_at = i
-                    print(f"  {i}번째에서 링크 확인 중단 → 지금까지 모은 {len(collected)}건만 저장합니다.")
-                    print("  자동 로그인 정보(EH_ID/EH_PW)를 확인하거나, python eventhouse_scraper.py --login 으로 다시 로그인하세요.")
-                    break
-            form, insta, yt = classify(forms + [entry])
-            # 응모 페이지 자체가 일반 웹사이트면 폼 칸에도 들어가므로, 폼 링크가 따로 있으면 그것만
-            if forms:
-                form = classify(forms)[0]
-            e.update({"참여 폼 URL": form, "Instagram URL": insta, "YouTube URL": yt,
-                      "응모 페이지 URL": entry, "수집일": today})
-            collected.append(e)
+                    if blocked:
+                        # 직전에도 막혔는데 또 막히면 세션 전체가 막힌 것으로 보고 중단
+                        stopped_at = blocked[0][0]
+                        print(f"  {i}번째에서 링크 확인 중단 → 지금까지 모은 {len(collected)}건만 저장합니다.")
+                        print("  자동 로그인 정보(EH_ID/EH_PW)를 확인하거나, python eventhouse_scraper.py --login 으로 다시 로그인하세요.")
+                        break
+                    # 이 이벤트 하나만 링크가 로그인 화면으로 넘어가는 경우일 수 있으므로
+                    # 보류해두고 다음 이벤트로 넘어가서 세션이 살아있는지 확인한다
+                    print(f"  {i}번째 이벤트만 링크가 막힘 → 원래 링크로 보류하고 다음 이벤트를 확인합니다.")
+                    blocked.append((i, e))
+                    continue
+            # 여기부터는 링크 확인 성공
+            if not args.no_resolve:
+                resolved_since_login += 1
+            if blocked:
+                # 보류해둔 이벤트가 있으면 그 이벤트들만의 문제였으므로 원래 링크로 저장
+                for bi, be in blocked:
+                    print(f"  {bi}번째 이벤트(보류)는 원래 링크로 저장")
+                    add_collected(be, be["_entry"], be["_forms"])
+                blocked = []
+            add_collected(e, entry, forms)
+
+        if blocked:
+            if resolved_since_login > 0:
+                for bi, be in blocked:
+                    print(f"  {bi}번째 이벤트(보류)는 원래 링크로 저장")
+                    add_collected(be, be["_entry"], be["_forms"])
+                blocked = []
+            else:
+                stopped_at = blocked[0][0]
 
         browser.close()
 
