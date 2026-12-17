@@ -518,7 +518,8 @@ def main():
     if stopped_at:
         print(f"[부분 저장] 신규 {len(new_events)}개 중 {len(collected)}건만 저장했습니다. "
               f"{stopped_at}번째 이후는 다음 실행에서 다시 시도합니다.")
-        sys.exit(1)
+        # 1건 이상 저장에 성공했으므로 정상 종료 (0건일 때만 위에서 exit 1)
+        sys.exit(0)
 
 
 if __name__ == "__main__":
