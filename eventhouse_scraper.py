@@ -350,32 +350,22 @@ def load_seen_from_csv():
 def save_data_files(df=None):
     """누적(events.csv) + 진행중(open_events.csv) 갱신. 새 이벤트가 없어도 마감 지난 건 매일 빼준다."""
     DATA_DIR.mkdir(exist_ok=True)
-    today_str = date.today().isoformat()
-    if df is not None:
-        df.to_csv(NEW_CSV, index=False, encoding="utf-8")
-    else:
-        # 새 이벤트가 없어도, 오늘 이미 한 번 받아둔 신규 목록은 지우지 않는다 (하루 두 번 실행 대비)
-        keep = False
-        if NEW_CSV.exists():
-            try:
-                prev = pd.read_csv(NEW_CSV, dtype=str)
-                keep = (prev["수집일"] == today_str).any()
-            except Exception:
-                keep = False
-        if not keep:
-            pd.DataFrame(columns=COLUMNS).to_csv(NEW_CSV, index=False, encoding="utf-8")
     if df is not None:
         df.to_csv(EVENTS_CSV, mode="a", index=False, header=not EVENTS_CSV.exists(), encoding="utf-8")
     if not EVENTS_CSV.exists():
+        pd.DataFrame(columns=COLUMNS).to_csv(NEW_CSV, index=False, encoding="utf-8")
         return
     alldf = pd.read_csv(EVENTS_CSV, dtype=str).fillna("")
     today = date.today().isoformat()
+    # 오늘 수집한 이벤트 전부를 new_events.csv에 쓴다 (같은 날 여러 번 실행해도 합쳐지도록, 이벤트번호 기준 중복 제거)
+    new_df = alldf[alldf["수집일"] == today].drop_duplicates("이벤트번호", keep="last")
+    new_df.to_csv(NEW_CSV, index=False, encoding="utf-8")
     # 마감일이 날짜 형식이 아니거나(상시 등) 아직 안 지난 것만
     is_date = alldf["마감일"].str.match(r"^\d{4}-\d{2}-\d{2}$")
     open_df = alldf[(~is_date) | (alldf["마감일"] >= today)].copy()
     open_df = open_df.sort_values(["마감일", "이벤트번호"])
     open_df.to_csv(OPEN_CSV, index=False, encoding="utf-8")
-    print(f"data/ 갱신: 누적 {len(alldf)}개 / 진행중 {len(open_df)}개")
+    print(f"data/ 갱신: 누적 {len(alldf)}개 / 진행중 {len(open_df)}개 / 오늘 수집 {len(new_df)}개")
 
 
 def save_results(new_events, con, today):
