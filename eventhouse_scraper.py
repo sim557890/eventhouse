@@ -347,6 +347,18 @@ def load_seen_from_csv():
         return set()
 
 
+def load_today_saved_from_csv(today):
+    """오늘 이미 저장된(부분 저장 포함) 이벤트번호 — 페이지를 계속 넘길지 판단하는 데씀"""
+    if not EVENTS_CSV.exists():
+        return set()
+    try:
+        df = pd.read_csv(EVENTS_CSV, dtype=str).fillna("")
+        return set(df.loc[df["수집일"] == today, "이벤트번호"].str.strip())
+    except Exception as e:
+        print(f"[events.csv 읽기 실패] {e}")
+        return set()
+
+
 def save_data_files(df=None):
     """누적(events.csv) + 진행중(open_events.csv) 갱신. 새 이벤트가 없어도 마감 지난 건 매일 빼준다."""
     DATA_DIR.mkdir(exist_ok=True)
@@ -418,6 +430,8 @@ def main():
     seen = {r[0] for r in con.execute("SELECT no FROM seen_events")}
     seen |= load_seen_from_gsheet()
     seen |= load_seen_from_csv()
+    today_saved = load_today_saved_from_csv(today)
+    old_seen = seen - today_saved      # 오늘 이전에 이미 받은 이벤트
     first_run = not seen
 
     new_events = []
@@ -438,8 +452,9 @@ def main():
             fresh = [e for e in events if e["이벤트번호"] not in seen]
             print(f"{n}페이지: {len(events)}개 중 신규 {len(fresh)}개")
             new_events.extend(fresh)
-            # 최신순 정렬이라, 이미 본 이벤트가 섞이기 시작하면 그 뒤는 다 본 것
-            if not first_run and len(fresh) < len(events):
+            # 최신순 정렬. 오늘 이미 저장한 이벤트(부분 저장분)는 건너뛰며 계속 넘기고,
+            # 오늘 이전에 이미 받은 이벤트가 나오면 그 뒤는 다 본 것으로 보고 멈춘다.
+            if not first_run and any(e["이벤트번호"] in old_seen for e in events):
                 break
             sleep()
 
