@@ -177,6 +177,13 @@ class LoginRequired(Exception):
     pass
 
 
+def resolve_event(ctx, e, cache):
+    """응모 페이지 + 폼 링크를 실제 주소로 해석 (LoginRequired는 그대로 올려보냄)"""
+    entry = resolve(ctx, e["_entry"], cache)
+    forms = [resolve(ctx, f, cache) for f in e["_forms"]]
+    return entry, forms
+
+
 def resolve(ctx, url, cache):
     if not url or url in cache:
         return cache.get(url, url)
@@ -260,15 +267,44 @@ def has_auth():
     return AUTH_PATH.exists() and AUTH_PATH.stat().st_size > 10
 
 
+def already_logged_in(page) -> bool:
+    """로그인 화면이 아니라 다른 페이지(/sites/ 등)로 넘어갔거나 '회원로그아웃' 링크가 보이면 로그인된 상태"""
+    try:
+        if page.locator("a:has-text('회원로그아웃')").count() > 0:
+            return True
+        if "/login/" not in page.url and page.locator("input[type=password]:visible").count() == 0:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def auto_login(ctx):
-    """아이디/비밀번호로 로그인 → 성공하면 로그인 정보를 파일로도 저장"""
+    """아이디/비밀번호로 로그인 → 성공하면 로그인 정보를 파일로도 저장
+
+    세션 쿠키가 이미 살아 있으면 LOGIN_URL 이 /login/ 대신 /sites/ 등으로 리다이렉트되면서
+    비밀번호 입력칸이 없어 30초 타임아웃으로 실패하던 문제 → 이미 로그인 상태면 그대로 성공 처리.
+    """
     page = ctx.new_page()
     try:
         page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(1500)
+        if already_logged_in(page):
+            ctx.storage_state(path=str(AUTH_PATH))
+            print("이미 로그인된 상태 확인 → 로그인 정보만 갱신")
+            return
         pw = page.locator("input[type=password]:visible").first
         uid = page.locator(
             "input[type=text]:visible, input[type=email]:visible, input:not([type]):visible").first
+        # 비밀번호 칸이 안 보이면 30초를 기다리지 말고 짧게 확인 후 판단
+        try:
+            pw.wait_for(state="visible", timeout=15000)
+        except Exception:
+            if already_logged_in(page):
+                ctx.storage_state(path=str(AUTH_PATH))
+                print("이미 로그인된 상태 확인 → 로그인 정보만 갱신")
+                return
+            raise RuntimeError("로그인 화면에서 비밀번호 입력칸을 찾지 못했습니다")
         # 사이트가 자동완성 방지용으로 입력칸을 readonly로 두고 클릭(포커스)해야 풀어줌 → 직접 풀고 입력
         page.evaluate("document.querySelectorAll('input[readonly]').forEach(i => i.removeAttribute('readonly'))")
         uid.click()
@@ -282,7 +318,8 @@ def auto_login(ctx):
             pass
         page.wait_for_timeout(2000)
         if "/login/" in page.url or page.locator("input[type=password]:visible").count() > 0:
-            raise RuntimeError("로그인 후에도 로그인 화면이 남아 있음 (아이디/비밀번호 확인)")
+            if not already_logged_in(page):
+                raise RuntimeError("로그인 후에도 로그인 화면이 남아 있음 (아이디/비밀번호 확인)")
         ctx.storage_state(path=str(AUTH_PATH))
         print("자동 로그인 성공")
     except Exception:
@@ -339,6 +376,23 @@ def save_data_files(df=None):
     open_df = open_df.sort_values(["마감일", "이벤트번호"])
     open_df.to_csv(OPEN_CSV, index=False, encoding="utf-8")
     print(f"data/ 갱신: 누적 {len(alldf)}개 / 진행중 {len(open_df)}개")
+
+
+def save_results(new_events, con, today):
+    """수집된 이벤트 저장: 엑셀·누적CSV·DB·data/CSV·구글 시트. 일부만 모았어도 있는 그대로 저장한다."""
+    OUT_DIR.mkdir(exist_ok=True)
+    df = pd.DataFrame(new_events)[COLUMNS]
+    xlsx = OUT_DIR / f"eventhouse_{datetime.now():%Y%m%d_%H%M}.xlsx"
+    df.to_excel(xlsx, index=False)
+    all_csv = OUT_DIR / "all_events.csv"
+    df.to_csv(all_csv, mode="a", index=False, header=not all_csv.exists(), encoding="utf-8-sig")
+
+    con.executemany("INSERT OR IGNORE INTO seen_events VALUES (?,?,?)",
+                    [(e["이벤트번호"], e["이벤트명"], today) for e in new_events])
+    con.commit()
+    print(f"신규 {len(new_events)}개 저장 → {xlsx}")
+    save_data_files(df)
+    upload_to_gsheet(df)
 
 
 def do_login():
@@ -403,55 +457,68 @@ def main():
         new_events = list({e["이벤트번호"]: e for e in new_events}.values())
 
         cache = {}
+        collected = []          # 링크 확인까지 끝나 저장해도 되는 이벤트
+        stopped_at = None       # 로그인 문제로 링크 확인을 중단한 순번 (부분 저장용)
         for i, e in enumerate(new_events, 1):
             if args.no_resolve:
                 entry, forms = e["_entry"], e["_forms"]
             else:
                 print(f"  링크 확인 {i}/{len(new_events)}: {e['이벤트명'][:30]}")
-                for attempt in (1, 2):
-                    try:
-                        entry = resolve(ctx, e["_entry"], cache)
-                        forms = [resolve(ctx, f, cache) for f in e["_forms"]]
-                        break
-                    except LoginRequired:
-                        if attempt == 1 and EH_ID and EH_PW:
-                            print("  로그인이 필요해 자동 로그인 시도...")
-                            try:
-                                auto_login(ctx)
-                                continue
-                            except Exception as ex:
-                                print(f"  [자동 로그인 실패] {ex}")
-                        browser.close()
-                        print("\n로그인이 풀렸습니다. 아무것도 저장하지 않고 종료합니다.")
-                        print("자동 로그인 정보(EH_ID/EH_PW)를 확인하거나, python eventhouse_scraper.py --login 으로 다시 로그인하세요.")
-                        sys.exit(1)
+                resolved = False
+                try:
+                    entry, forms = resolve_event(ctx, e, cache)
+                    resolved = True
+                except LoginRequired:
+                    entry, forms = e["_entry"], e["_forms"]
+                except Exception as ex:
+                    # 링크 하나 풀다 난 오류로 이벤트 자체를 버리지는 않는다 (원래 링크로 저장)
+                    print(f"  [링크 확인 오류] {ex} → 원래 링크로 저장")
+                    entry, forms = e["_entry"], e["_forms"]
+                    resolved = True
+                if not resolved:
+                    # 로그인이 필요하다고 나오면 자동 로그인 후 잠시 쉬었다가 한 번만 더 시도
+                    if EH_ID and EH_PW:
+                        print("  로그인이 필요해 자동 로그인 시도...")
+                        try:
+                            auto_login(ctx)
+                            time.sleep(3)
+                            entry, forms = resolve_event(ctx, e, cache)
+                            resolved = True
+                        except LoginRequired:
+                            print("  자동 로그인 뒤에도 링크가 로그인 화면으로 넘어갑니다.")
+                        except Exception as ex:
+                            print(f"  [자동 로그인 실패] {ex}")
+                    else:
+                        print("  로그인이 필요하지만 EH_ID/EH_PW 가 없습니다.")
+                if not resolved:
+                    # 두 번 다 막히면 여기서 중단하고, 지금까지 모은 이벤트는 그대로 저장한다
+                    stopped_at = i
+                    print(f"  {i}번째에서 링크 확인 중단 → 지금까지 모은 {len(collected)}건만 저장합니다.")
+                    print("  자동 로그인 정보(EH_ID/EH_PW)를 확인하거나, python eventhouse_scraper.py --login 으로 다시 로그인하세요.")
+                    break
             form, insta, yt = classify(forms + [entry])
             # 응모 페이지 자체가 일반 웹사이트면 폼 칸에도 들어가므로, 폼 링크가 따로 있으면 그것만
             if forms:
                 form = classify(forms)[0]
             e.update({"참여 폼 URL": form, "Instagram URL": insta, "YouTube URL": yt,
                       "응모 페이지 URL": entry, "수집일": today})
+            collected.append(e)
 
         browser.close()
 
-    if not new_events:
+    if stopped_at and not collected:
+        print(f"[부분 저장] 신규 {len(new_events)}개를 찾았지만 첫 건부터 링크 확인이 막혀 저장할 건이 없습니다.")
+        sys.exit(1)
+    if not collected:
         print("새 이벤트 없음")
         save_data_files()
         return
 
-    OUT_DIR.mkdir(exist_ok=True)
-    df = pd.DataFrame(new_events)[COLUMNS]
-    xlsx = OUT_DIR / f"eventhouse_{datetime.now():%Y%m%d_%H%M}.xlsx"
-    df.to_excel(xlsx, index=False)
-    all_csv = OUT_DIR / "all_events.csv"
-    df.to_csv(all_csv, mode="a", index=False, header=not all_csv.exists(), encoding="utf-8-sig")
-
-    con.executemany("INSERT OR IGNORE INTO seen_events VALUES (?,?,?)",
-                    [(e["이벤트번호"], e["이벤트명"], today) for e in new_events])
-    con.commit()
-    print(f"신규 {len(new_events)}개 저장 → {xlsx}")
-    save_data_files(df)
-    upload_to_gsheet(df)
+    save_results(collected, con, today)
+    if stopped_at:
+        print(f"[부분 저장] 신규 {len(new_events)}개 중 {len(collected)}건만 저장했습니다. "
+              f"{stopped_at}번째 이후는 다음 실행에서 다시 시도합니다.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
